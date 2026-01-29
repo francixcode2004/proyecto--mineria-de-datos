@@ -1,105 +1,142 @@
+import json
+
 import streamlit as st
+
+from iata_api import obtener_iata
 from nlp import procesar_frase
 
-# -------------------------------------------------
-# Configuración de la página
-# -------------------------------------------------
-st.set_page_config(
-    page_title="TravelBot",
-    page_icon="✈️",
-    layout="centered"
-)
+EMPRESA = "FlightWise"
 
-# -------------------------------------------------
-# Interfaz principal
-# -------------------------------------------------
-st.title("✈️ TravelBot")
-st.write("Hola, bienvenido a **TravelBot**. ¿Cómo te puedo ayudar?")
+st.set_page_config(page_title="FlightWise", page_icon="✈️", layout="centered")
 
-frase = st.text_input(
-    "Escribe tu solicitud",
-    placeholder="Ej: Comprar tres billetes para el 15 de octubre con Iberia de Quito a Madrid"
-)
 
-# -------------------------------------------------
-# Procesamiento
-# -------------------------------------------------
-if st.button("Procesar solicitud"):
+def asistent(nombre_empresa: str = EMPRESA) -> None:
+    """Renderiza la experiencia de chat requerida por el enunciado."""
+    if "timeline" not in st.session_state:
+        st.session_state.timeline = [
+            {
+                "type": "assistant",
+                "content": f"Hola, bienvenido a {nombre_empresa}. ¿Cómo te puedo ayudar?"
+            }
+        ]
+        st.session_state.conversation_active = True
+        # Limpiar estado legacy si existía
+        st.session_state.pop("chat_history", None)
+        st.session_state.pop("last_json", None)
 
-    if frase.strip() == "":
-        st.warning("⚠️ Por favor ingresa una solicitud")
-    else:
-        texto = frase.lower()
+    st.title("✈️ FlightWise")
+    st.caption("Chatbot para solicitudes de vuelo. Escribe 'salir' para finalizar.")
 
-        # 🔍 Detección mínima de intención de vuelo
-        palabras_clave = ["viajar", "vuelo", "boleto", "billete", "comprar", "reservar"]
-        es_vuelo = any(p in texto for p in palabras_clave)
-
-        if not es_vuelo:
-            st.error(
-                "❌ El mensaje no parece una solicitud para agendar un vuelo.\n\n"
-                "✈️ Intenta algo como:\n"
-                "- *Quiero viajar de Quito a Madrid el 15 de octubre con Iberia*\n"
-                "- *Comprar dos boletos de Lima a Miami con Latam*"
-            )
-
-        else:
-            # 🔧 Modelo interno
-            datos = procesar_frase(frase)
-
-            # -------------------------------------------------
-            # Validación estricta: TODOS los campos
-            # -------------------------------------------------
-            faltantes = []
-
-            if datos["origen"] is None:
-                faltantes.append("origen")
-
-            if datos["destino"] is None:
-                faltantes.append("destino")
-
-            if datos["cantidad"] is None:
-                faltantes.append("cantidad")
-
-            if datos["aerolínea"] is None:
-                faltantes.append("aerolínea")
-
-            if faltantes:
-                st.warning(
-                    "⚠️ Tu solicitud está incompleta.\n\n"
-                    f"📌 Falta especificar: **{', '.join(faltantes)}**\n\n"
-                    "Ejemplo correcto:\n"
-                    "*Comprar dos boletos de Quito a Madrid el 15 de octubre con Iberia*"
+    for idx, evento in enumerate(st.session_state.timeline):
+        if evento["type"] in ("assistant", "user"):
+            with st.chat_message(evento["type"]):
+                st.markdown(evento["content"])
+        elif evento["type"] == "json":
+            with st.chat_message("assistant"):
+                st.markdown("📄 JSON de respuesta")
+                st.json(evento["payload"])
+                st.download_button(
+                    label="📥 Descargar JSON",
+                    data=json.dumps(evento["payload"], indent=2, ensure_ascii=False),
+                    file_name="solicitud_vuelo.json",
+                    mime="application/json",
+                    key=f"download_{idx}"
                 )
 
-            else:
-                # -------------------------------------------------
-                # Vista estructurada para el usuario
-                # -------------------------------------------------
-                st.success("✈️ Solicitud de viaje completa y válida")
+    if not st.session_state.conversation_active:
+        st.info("Conversación finalizada. Recarga la página para comenzar otra consulta.")
+        return
 
-                st.markdown("### 📋 Detalle de tu solicitud de viaje")
+    user_prompt = st.chat_input("Describe tu solicitud de vuelo")
+    if user_prompt:
+        if _handle_user_message(user_prompt):
+            st.rerun()
 
-                col1, col2 = st.columns(2)
 
-                with col1:
-                    st.write("📍 **Origen**:", datos["origen"])
-                    st.write("📅 **Fecha**:", datos["fecha"])
+def _handle_user_message(prompt: str) -> bool:
+    texto_usuario = prompt.strip()
+    if not texto_usuario:
+        return False
 
-                with col2:
-                    st.write("🎯 **Destino**:", datos["destino"])
-                    st.write("👥 **Pasajeros**:", datos["cantidad"])
+    st.session_state.timeline.append({"type": "user", "content": texto_usuario})
 
-                st.write("🛫 **Aerolínea**:", datos["aerolínea"])
+    if texto_usuario.lower() == "salir":
+        st.session_state.timeline.append({
+            "type": "assistant",
+            "content": "Gracias por utilizar FlightWise. ¡Hasta pronto!"
+        })
+        st.session_state.conversation_active = False
+        return True
 
-                # -------------------------------------------------
-                # Modelo interno (JSON)
-                # -------------------------------------------------
-                with st.expander("⚙️ Modelo interno (JSON)"):
-                    st.json({
-                        "origen": datos["origen"],
-                        "destino": datos["destino"],
-                        "fecha": datos["fecha"],
-                        "cantidad": datos["cantidad"],
-                        "aerolínea": datos["aerolínea"]
-                    })
+    datos = procesar_frase(texto_usuario)
+
+    faltantes = []
+    for campo, etiqueta in (
+        ("origen", "origen"),
+        ("destino", "destino"),
+        ("fecha", "fecha"),
+        ("cantidad", "pasajeros"),
+        ("aerolínea", "aerolínea")
+    ):
+        if not datos.get(campo):
+            faltantes.append(etiqueta)
+
+    if faltantes:
+        st.session_state.timeline.append({
+            "type": "assistant",
+            "content": (
+                "Necesito más información para continuar. "
+                f"Por favor indica: {', '.join(faltantes)}."
+            )
+        })
+        return True
+
+    iata_from = obtener_iata(datos["origen"])
+    iata_to = obtener_iata(datos["destino"])
+
+    if not iata_from or not iata_to:
+        st.session_state.timeline.append({
+            "type": "assistant",
+            "content": (
+                "No pude obtener los códigos IATA de las ciudades indicadas. "
+                "Verifica los nombres e intenta de nuevo."
+            )
+        })
+        return True
+
+    confirmacion = (
+        f"Perfecto, Comienzo la búsqueda de tu viaje a {datos['destino']} "
+        f"desde {datos['origen']} para el {datos['fecha']} con {datos['aerolínea']}."
+    )
+
+    st.session_state.timeline.append({
+        "type": "assistant",
+        "content": confirmacion
+    })
+
+    json_final = {
+        "Origen": datos["origen"],
+        "Ciudad Destino": datos["destino"],
+        "Nombre Ciudad IATA From": iata_from,
+        "IATA To": iata_to,
+        "Fecha": datos["fecha"],
+        "Pax": datos["cantidad"]
+    }
+
+    st.session_state.timeline.append({
+        "type": "json",
+        "payload": json_final
+    })
+
+    st.session_state.timeline.append({
+        "type": "assistant",
+        "content": (
+            "Resumen estructurado: Origen {Origen} ({Nombre Ciudad IATA From}), "
+            "Destino {Ciudad Destino} ({IATA To}), Fecha {Fecha}, Cantidad de billetes de avion {Pax}."
+        ).format(**json_final)
+    })
+
+    return True
+
+
+asistent()
